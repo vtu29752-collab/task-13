@@ -1,0 +1,115 @@
+from functools import lru_cache
+import random
+from typing import Tuple, List, Optional
+
+# ---------- Game-specific types ----------
+# We'll use integers to represent cards (e.g., 1..13)
+# GameState is represented by:
+#  - tuple(sorted remaining cards of player0)
+#  - tuple(sorted remaining cards of player1)
+#  - score0, score1
+#  - next_player (0 or 1)
+
+class GameState:
+    def __init__(self, hand0: Tuple[int,...], hand1: Tuple[int,...],
+                 score0: int = 0, score1: int = 0, next_player: int = 0):
+        # store as tuples to be hashable
+        self.hand0 = tuple(hand0)
+        self.hand1 = tuple(hand1)
+        self.score0 = score0
+        self.score1 = score1
+        self.next_player = next_player
+
+    def is_terminal(self) -> bool:
+        return len(self.hand0) == 0 and len(self.hand1) == 0
+
+    def legal_moves(self) -> List[int]:
+        """Return cards the current player may play."""
+        return list(self.hand0 if self.next_player == 0 else self.hand1)
+
+    def apply_move(self, card_played_by_current: int, card_played_by_other: Optional[int]):
+        """Return new GameState after current player plays card_played_by_current.
+        If card_played_by_other is None, we assume both players don't reveal simultaneously;
+        but in our turn model we will always provide both cards for a trick."""
+        raise NotImplementedError("Use apply_trick for this simple simultaneous-play game.")
+
+    def apply_trick(self, card0: int, card1: int):
+        """Both players play card0 and card1 (player0's card, player1's card).
+        Returns new GameState after resolving trick and advancing."""
+        # remove cards from hands
+        hand0 = list(self.hand0)
+        hand1 = list(self.hand1)
+        hand0.remove(card0)
+        hand1.remove(card1)
+
+        score0 = self.score0
+        score1 = self.score1
+        if card0 > card1:
+            score0 += 1
+        elif card1 > card0:
+            score1 += 1
+        # tie -> no points
+
+        # next player doesn't matter because both play simultaneously each trick;
+        # but for solver we can choose canonical next_player (0)
+        return GameState(tuple(hand0), tuple(hand1), score0, score1, next_player=0)
+
+    def utility(self) -> int:
+        """Return utility from perspective of player0: (score0 - score1)."""
+        return self.score0 - self.score1
+
+    def canonical(self):
+        # Represent a state as a hashable canonical tuple used in memoization
+        return (self.hand0, self.hand1, self.score0, self.score1, self.next_player)
+
+    def __repr__(self):
+        return f"GS(h0={self.hand0}, h1={self.hand1}, s0={self.score0}, s1={self.score1})"
+
+
+# ---------- Perfect-information solver (Minimax with memo + alpha-beta) ----------
+def solve_perfect_information(root: GameState):
+    """Return (best_value, best_action_for_player0) for the root state.
+       The action chosen is: which card player0 should play this trick (if it's player0's turn).
+       This solver assumes both hands are known and both players pick cards simultaneously
+       each trick. We model simultaneous-play trick by iterating all pairwise card choices
+       and using minimax across the remaining game."""
+    @lru_cache(maxsize=None)
+    def minimax(state_key):
+        hand0, hand1, s0, s1, _ = state_key
+        state = GameState(hand0, hand1, s0, s1, next_player=0)
+        if state.is_terminal():
+            return state.utility()
+        best_for_p0 = None  # value from p0 perspective
+        # For simultaneous play: we consider all pairs of moves (c0, c1)
+        for c0 in hand0:
+            for c1 in hand1:
+                next_state = state.apply_trick(c0, c1)
+                val = minimax(next_state.canonical())
+                # value already from p0 perspective because utility = s0 - s1
+                if best_for_p0 is None or val > best_for_p0:
+                    best_for_p0 = val
+        return best_for_p0
+
+    # To pick a move for player0 from the root
+    root_key = root.canonical()
+    best_val = None
+    best_move = None
+    hand0, hand1, s0, s1, _ = root_key
+    for c0 in hand0:
+        # assume opponent will play to minimize player0's final utility: adversarial
+        worst_after_c0 = None
+        for c1 in hand1:
+            nxt = GameState(tuple(x for x in hand0 if x != c0),
+                            tuple(x for x in hand1 if x != c1),
+                            s0 + (1 if c0 > c1 else 0),
+                            s1 + (1 if c1 > c0 else 0),
+                            next_player=0)
+            val = minimax(nxt.canonical())
+            if worst_after_c0 is None or val < worst_after_c0:
+                worst_after_c0 = val
+        if best_val is None or worst_after_c0 > best_val:
+            best_val = worst_after_c0
+            best_move = c0
+    return best_val, best_move
+
+
